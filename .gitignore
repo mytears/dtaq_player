@@ -1,0 +1,8 @@
+.vs/
+bin/
+obj/
+packages/
+Tests/.artifacts/
+FodyWeavers.xsd
+*.user
+*.suo

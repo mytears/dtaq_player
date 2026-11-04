@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dtaq_player</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 64px; color: #e7edf4; background: #101721; font: 28px/1.6 "Segoe UI", sans-serif; }
+    main { max-width: 1400px; margin: auto; }
+    h1 { margin: 0 0 12px; font-size: 54px; }
+    p { color: #a5b6ca; }
+    form { display: flex; gap: 16px; margin: 40px 0; }
+    input, button { padding: 18px 24px; font: inherit; border-radius: 12px; border: 1px solid #34465e; }
+    input { flex: 1; min-width: 0; background: #182536; color: inherit; }
+    button { background: #78e2b5; color: #10271e; cursor: pointer; }
+    pre { min-height: 180px; max-height: 400px; overflow: auto; padding: 24px; border: 1px solid #34465e; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #viewport { font-size: 22px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>dtaq_player</h1>
+    <p>WebView2 플레이어가 준비되었습니다. 이 파일을 원하는 웹 콘텐츠로 교체하세요.</p>
+    <p id="viewport"></p>
+    <form id="send-form">
+      <input id="message" aria-label="전송할 UDP 메시지" value="안녕하세요" autocomplete="off">
+      <button type="submit">UDP 전송</button>
+    </form>
+    <pre id="log" aria-live="polite">수신 메시지를 기다리고 있습니다.</pre>
+  </main>
+  <script>
+    const log = document.getElementById("log");
+    let first = true;
+    function appendLog(text) {
+      if (first) { log.textContent = ""; first = false; }
+      log.textContent = (log.textContent + text + "\n").slice(-16000);
+      log.scrollTop = log.scrollHeight;
+    }
+    window.SetRevMsg = function (message) { appendLog("수신: " + message); };
+    document.getElementById("send-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      try {
+        SetUDPMsg("SEND|" + document.getElementById("message").value);
+        appendLog("송신 요청: " + document.getElementById("message").value);
+      } catch (error) { appendLog("오류: " + error.message); }
+    });
+    window.addEventListener("udp-error", (event) => appendLog("송신 실패: " + event.detail));
+    function showViewport() {
+      document.getElementById("viewport").textContent =
+        "웹 영역: " + innerWidth + " × " + innerHeight + " CSS px / 픽셀 배율: " + devicePixelRatio;
+    }
+    window.addEventListener("resize", showViewport);
+    showViewport();
+  </script>
+</body>
+</html>
