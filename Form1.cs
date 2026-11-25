@@ -64,11 +64,12 @@ namespace dtaq_player
                 ApplyPhysicalBounds(_settings.Left, _settings.Top);
                 _server = new StaticWebServer(Path.Combine(AppPaths.BaseDirectory, "htdocs"), _settings.WebPort);
                 _server.Start();
-                _udp = new UdpTransport(_settings.UdpPort);
+                _udp = new UdpTransport(_settings.UdpPort, _settings.UdpTargetIP);
                 _udp.MessageReceived += ReceiveUdpMessage;
                 if (_settings.UdpReceive) _udp.StartReceiving();
                 PlayerLog.Write("시작: webPort=" + _settings.WebPort + ", udpPort=" + _settings.UdpPort
-                    + ", udpReceive=" + _settings.UdpReceive);
+                    + ", udpReceive=" + _settings.UdpReceive
+                    + ", udPTargetIP=" + (_settings.UdpTargetIP == null ? "(없음)" : _settings.UdpTargetIP.ToString()));
 
                 var options = new CoreWebView2EnvironmentOptions
                 {

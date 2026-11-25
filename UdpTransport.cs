@@ -12,6 +12,7 @@ namespace dtaq_player
     internal sealed class UdpTransport : IDisposable
     {
         private readonly int _port;
+        private readonly IPEndPoint _target;
         private readonly UdpClient _sender;
         private UdpClient _receiver;
         private readonly SemaphoreSlim _sendGate = new SemaphoreSlim(1, 1);
@@ -20,9 +21,10 @@ namespace dtaq_player
         private volatile bool _stopped;
         public event Action<string> MessageReceived;
 
-        public UdpTransport(int port)
+        public UdpTransport(int port, IPAddress targetIP)
         {
             _port = port;
+            if (targetIP != null) _target = new IPEndPoint(targetIP, port);
             // A configured destination can itself be in the ephemeral range.
             // Never reserve that destination as this instance's source port.
             do
@@ -37,7 +39,6 @@ namespace dtaq_player
                 catch { _sender.Close(); throw; }
                 if (_sourcePort == port) _sender.Close();
             } while (_sourcePort == port);
-            _sender.EnableBroadcast = true;
         }
 
         public void StartReceiving()
@@ -65,10 +66,8 @@ namespace dtaq_player
             try
             {
                 if (_stopped) throw new ObjectDisposedException("UdpTransport");
-                // Limited IPv4 broadcast is sent once, avoiding duplicate packets
-                // from sending on multiple NICs. With no LAN, allow local tests.
-                IPAddress destination = HasLanInterface() ? IPAddress.Broadcast : IPAddress.Loopback;
-                await _sender.SendAsync(bytes, bytes.Length, new IPEndPoint(destination, _port)).ConfigureAwait(false);
+                if (_target == null) throw new InvalidOperationException("UDP 송신에는 SERVER.udPTargetIP 설정이 필요합니다.");
+                await _sender.SendAsync(bytes, bytes.Length, _target).ConfigureAwait(false);
             }
             finally { _sendGate.Release(); }
         }
@@ -101,16 +100,6 @@ namespace dtaq_player
                     PlayerLog.Write("UDP 메시지 처리 오류", error);
                 }
             }
-        }
-
-        private static bool HasLanInterface()
-        {
-            foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
-                if (nic.OperationalStatus == OperationalStatus.Up && nic.NetworkInterfaceType != NetworkInterfaceType.Loopback
-                    && nic.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
-                    foreach (UnicastIPAddressInformation address in nic.GetIPProperties().UnicastAddresses)
-                        if (address.Address.AddressFamily == AddressFamily.InterNetwork) return true;
-            return false;
         }
 
         private static bool IsLocalAddress(IPAddress source)

@@ -63,20 +63,26 @@ namespace dtaq_player
         private static void TestSettings()
         {
             string path = Path.Combine(Root, "settings.ini");
-            File.WriteAllText(path, "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false\n[PLAYER]\nleft=-1920\nwebViewZoom=0.5\n", Encoding.UTF8);
+            File.WriteAllText(path, "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false\nudPTargetIP=127.0.0.1\n[PLAYER]\nleft=-1920\nwebViewZoom=0.5\n", Encoding.UTF8);
             CultureInfo previous = CultureInfo.CurrentCulture;
             try
             {
                 CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
                 PlayerSettings settings = PlayerSettings.Load(path);
-                Check(settings.WebViewZoom == 0.5 && settings.Left == -1920 && !settings.UdpReceive, "INI: invariant zoom, negative monitor position, sender mode");
+                Check(settings.WebViewZoom == 0.5 && settings.Left == -1920 && !settings.UdpReceive
+                    && settings.UdpTargetIP.Equals(IPAddress.Loopback), "INI: invariant zoom, negative monitor position, unicast target");
             }
             finally { CultureInfo.CurrentCulture = previous; }
+            File.WriteAllText(path, "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=true\n");
+            Check(PlayerSettings.Load(path).UdpTargetIP == null, "INI: receiver does not need sender IP");
             foreach (string invalid in new[] {
                 "[SERVER]\nwebPort=0\nudpPort=5555", "[SERVER]\nwebPort=4444\nudpPort=",
                 "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=maybe",
-                "[SERVER]\nwebPort=4444\nudpPort=5555\n[PLAYER]\nwebViewZoom=NaN",
-                "[SERVER]\nwebPort=4444\nwebPort=4445\nudpPort=5555" })
+                "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false",
+                "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false\nudPTargetIP=255.255.255.255",
+                "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false\nudPTargetIP=not-an-ip",
+                "[SERVER]\nwebPort=4444\nudpPort=5555\nudPTargetIP=127.0.0.1\n[PLAYER]\nwebViewZoom=NaN",
+                "[SERVER]\nwebPort=4444\nwebPort=4445\nudpPort=5555\nudPTargetIP=127.0.0.1" })
             {
                 File.WriteAllText(path, invalid);
                 bool failed = false;
@@ -173,21 +179,28 @@ namespace dtaq_player
         {
             int port = FreeUdpPort();
             var messages = new List<string>();
-            using (var receiver = new UdpTransport(port))
-            using (var sender = new UdpTransport(port))
+            using (var receiver = new UdpTransport(port, IPAddress.Loopback))
+            using (var sender = new UdpTransport(port, IPAddress.Loopback))
             {
                 receiver.MessageReceived += text => { lock (messages) messages.Add(text); };
                 receiver.StartReceiving();
                 string payload = "한글|\"따옴표\"\\경로\n줄바꿈 😀";
                 await sender.SendAsync(payload);
-                await Until(() => { lock (messages) return messages.Contains(payload); }, "UDP broadcast on same PC");
+                await Until(() => { lock (messages) return messages.Contains(payload); }, "UDP unicast on same PC");
                 Check(true, "UDP: raw UTF-8 payload including pipes / quotes / newline / emoji");
+                using (var noTarget = new UdpTransport(port, null))
+                {
+                    bool missingTarget = false;
+                    try { await noTarget.SendAsync("no-target"); }
+                    catch (InvalidOperationException) { missingTarget = true; }
+                    Check(missingTarget, "UDP: receiver without target cannot broadcast on send");
+                }
                 int before;
                 lock (messages) before = messages.Count;
                 await receiver.SendAsync("self-message");
                 await Task.Delay(250);
                 Check(messages.Count == before, "UDP: a receiving instance ignores its own outgoing message");
-                using (var other = new UdpTransport(port))
+                using (var other = new UdpTransport(port, null))
                 {
                     bool blocked = false;
                     try { other.StartReceiving(); }
@@ -199,7 +212,7 @@ namespace dtaq_player
                 catch (ArgumentException) { oversized = true; }
                 Check(oversized, "UDP: oversized datagram rejected");
             }
-            using (var next = new UdpTransport(port))
+            using (var next = new UdpTransport(port, null))
             {
                 next.StartReceiving();
                 Check(true, "UDP: receive port released on shutdown");
@@ -237,7 +250,7 @@ namespace dtaq_player
                     foreach (string payload in Payloads)
                         await Until(() => reports.HasMessage("receiver", payload), "end-to-end payload " + payload);
                     await Task.Delay(250);
-                    Check(Payloads.All(p => reports.CountMessage("receiver", p) == 1), "Two EXEs: SetUDPMsg -> broadcast -> SetRevMsg exactly once");
+                    Check(Payloads.All(p => reports.CountMessage("receiver", p) == 1), "Two EXEs: SetUDPMsg -> unicast -> SetRevMsg exactly once");
                     Check(!reports.Has("sender", "received"), "Two EXEs: udpReceive=false never invokes sender SetRevMsg");
                     Check(!reports.Has("receiver", "injected"), "WebView2: received strings remain data, not executable script");
                     Check(!reports.Has("receiver", "error") && !reports.Has("sender", "error"), "WebView2: no JavaScript / bridge error");
@@ -261,6 +274,7 @@ namespace dtaq_player
             File.Copy(executable + ".config", Path.Combine(directory, "dtaq_player.exe.config"));
             File.WriteAllText(Path.Combine(directory, "config.ini"), "[SERVER]\nwebPort=" + webPort + "\nudpPort=" + udpPort
                 + "\nudpReceive=" + receive.ToString().ToLowerInvariant()
+                + (receive ? "" : "\nudPTargetIP=127.0.0.1")
                 + "\n[PLAYER]\ntop=40\nleft=40\nwidth=960\nheight=540\nwebViewZoom=0.5\nfullscreen=true\nalwaysTop=true\n");
             string script = @"
 const id = __ID__;
