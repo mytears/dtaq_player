@@ -36,7 +36,13 @@ namespace dtaq_player
         private static void OnThreadException(object sender, ThreadExceptionEventArgs args)
         {
             PlayerLog.Write("UI 오류", args.Exception);
-            MessageBox.Show(args.Exception.Message, "dtaq_player", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            string text = args.Exception.Message + "\r\n\r\n로그: " + PlayerLog.FilePath;
+            Form owner = Form.ActiveForm;
+            if (owner == null && Application.OpenForms.Count > 0) owner = Application.OpenForms[0];
+            if (owner != null && !owner.IsDisposed)
+                MessageBox.Show(owner, text, "dtaq_player", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            else
+                MessageBox.Show(text, "dtaq_player", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 }

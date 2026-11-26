@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net;
-using System.Net.Sockets;
 
 namespace dtaq_player
 {
@@ -101,11 +100,32 @@ namespace dtaq_player
             string value;
             if (!values.TryGetValue("SERVER.udPTargetIP", out value) || value.Length == 0) return null;
             IPAddress address;
-            if (!IPAddress.TryParse(value, out address) || address.AddressFamily != AddressFamily.InterNetwork
-                || address.Equals(IPAddress.Any) || address.Equals(IPAddress.Broadcast)
-                || (address.GetAddressBytes()[0] >= 224))
+            if (!TryParseStrictIPv4(value, out address)
+                || address.GetAddressBytes()[0] == 0
+                || address.Equals(IPAddress.Broadcast)
+                || address.GetAddressBytes()[0] >= 224)
                 throw new FormatException("SERVER.udPTargetIP는 전송할 장비의 IPv4 주소여야 합니다.");
             return address;
+        }
+
+        private static bool TryParseStrictIPv4(string value, out IPAddress address)
+        {
+            address = null;
+            string[] parts = value.Split('.');
+            if (parts.Length != 4) return false;
+            byte[] octets = new byte[4];
+            for (int i = 0; i < 4; i++)
+            {
+                string part = parts[i];
+                if (part.Length == 0 || part.Length > 3) return false;
+                if (part.Length > 1 && part[0] == '0') return false;
+                for (int j = 0; j < part.Length; j++)
+                    if (part[j] < '0' || part[j] > '9') return false;
+                if (!byte.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out octets[i]))
+                    return false;
+            }
+            address = new IPAddress(octets);
+            return true;
         }
     }
 }

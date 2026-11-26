@@ -141,18 +141,30 @@ namespace dtaq_player
                     int colon = lines[i].IndexOf(':');
                     if (colon < 1) throw new HttpFailure(400, "Bad Request");
                     string name = lines[i].Substring(0, colon).Trim();
-                    if (headers.ContainsKey(name)) throw new HttpFailure(400, "Bad Request");
-                    headers.Add(name, lines[i].Substring(colon + 1).Trim());
+                    if (name.Length == 0) throw new HttpFailure(400, "Bad Request");
+                    string headerValue = lines[i].Substring(colon + 1).Trim();
+                    string existing;
+                    if (headers.TryGetValue(name, out existing))
+                    {
+                        if (IsSingleValueHeader(name)) throw new HttpFailure(400, "Bad Request");
+                        headers[name] = string.Equals(name, "Cookie", StringComparison.OrdinalIgnoreCase)
+                            ? existing + "; " + headerValue
+                            : existing + ", " + headerValue;
+                    }
+                    else
+                    {
+                        headers.Add(name, headerValue);
+                    }
                 }
                 string file = ResolvePath(request[1]);
                 using (var input = new FileStream(file, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
                     long length = input.Length;
-                    DateTime modified = File.GetLastWriteTimeUtc(file);
-                    modified = new DateTime(modified.Ticks - modified.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+                    DateTime rawModified = File.GetLastWriteTimeUtc(file);
+                    DateTime modified = new DateTime(rawModified.Ticks - rawModified.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
                     string etag = "\"" + length.ToString("x", CultureInfo.InvariantCulture) + "-"
-                        + File.GetLastWriteTimeUtc(file).Ticks.ToString("x", CultureInfo.InvariantCulture) + "\"";
+                        + rawModified.Ticks.ToString("x", CultureInfo.InvariantCulture) + "\"";
                     var response = new Dictionary<string, string>
                     {
                         { "Content-Type", ContentType(file) },
@@ -291,6 +303,16 @@ namespace dtaq_player
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out date);
         }
 
+        private static bool IsSingleValueHeader(string name)
+        {
+            return string.Equals(name, "Host", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "Range", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "If-Range", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "If-Modified-Since", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static string ContentType(string path)
         {
             switch (Path.GetExtension(path).ToLowerInvariant())
@@ -299,14 +321,27 @@ namespace dtaq_player
                 case ".css": return "text/css; charset=utf-8";
                 case ".js": case ".mjs": return "text/javascript; charset=utf-8";
                 case ".json": case ".map": return "application/json; charset=utf-8";
+                case ".vtt": return "text/vtt; charset=utf-8";
                 case ".svg": return "image/svg+xml";
-                case ".mp4": case ".m4v": return "video/mp4";
-                case ".pdf": return "application/pdf";
+                case ".ico": return "image/x-icon";
                 case ".webp": return "image/webp";
                 case ".avif": return "image/avif";
+                case ".mp4": case ".m4v": return "video/mp4";
+                case ".webm": return "video/webm";
+                case ".ogv": return "video/ogg";
+                case ".ts": return "video/mp2t";
+                case ".m3u8": return "application/vnd.apple.mpegurl";
+                case ".mp3": return "audio/mpeg";
+                case ".m4a": return "audio/mp4";
+                case ".wav": return "audio/wav";
+                case ".ogg": case ".oga": return "audio/ogg";
+                case ".opus": return "audio/opus";
+                case ".pdf": return "application/pdf";
                 case ".wasm": return "application/wasm";
                 case ".woff": return "font/woff";
                 case ".woff2": return "font/woff2";
+                case ".ttf": return "font/ttf";
+                case ".otf": return "font/otf";
                 default: return MimeMapping.GetMimeMapping(path);
             }
         }

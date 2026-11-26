@@ -23,26 +23,23 @@ namespace dtaq_player
         [DllImport("user32.dll")]
         public static extern short GetKeyState(int key);
 
-        [DllImport("kernel32.dll")]
-        private static extern IntPtr GetCurrentProcess();
-
-        [DllImport("kernel32.dll", SetLastError = true)]
+        [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool IsWow64Process2(IntPtr process, out ushort processMachine, out ushort nativeMachine);
+        public static extern bool IsWindowEnabled(IntPtr window);
 
         public static string ProcessArchitecture
         {
             get
             {
-                if (IntPtr.Size == 4) return "x86";
-                try
+                switch (RuntimeInformation.ProcessArchitecture)
                 {
-                    ushort process, native;
-                    if (IsWow64Process2(GetCurrentProcess(), out process, out native)
-                        && (process == 0xAA64 || (process == 0 && native == 0xAA64))) return "arm64";
+                    case Architecture.X86: return "x86";
+                    case Architecture.X64: return "x64";
+                    case Architecture.Arm64: return "arm64";
+                    default:
+                        throw new PlatformNotSupportedException("지원하지 않는 프로세스 아키텍처입니다: "
+                            + RuntimeInformation.ProcessArchitecture);
                 }
-                catch (EntryPointNotFoundException) { }
-                return "x64";
             }
         }
     }

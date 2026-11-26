@@ -63,20 +63,48 @@ namespace dtaq_player
                 "dtaq_player", "native", architecture, hash);
             Directory.CreateDirectory(directory);
             string target = Path.Combine(directory, "WebView2Loader.dll");
-            if (!File.Exists(target))
-            {
-                string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
-                try
-                {
-                    File.WriteAllBytes(temporary, bytes);
-                    try { File.Move(temporary, target); }
-                    catch (IOException) { if (!File.Exists(target)) throw; }
-                }
-                finally { if (File.Exists(temporary)) File.Delete(temporary); }
-            }
-            if (!string.Equals(AppPaths.Hash(File.ReadAllBytes(target)), hash, StringComparison.Ordinal))
+            if (!IsValidFile(target, hash))
+                WriteVerifiedFile(directory, target, bytes, hash);
+            if (!IsValidFile(target, hash))
                 throw new IOException("WebView2Loader 파일 검증에 실패했습니다: " + target);
             CoreWebView2Environment.SetLoaderDllFolderPath(directory);
+        }
+
+        private static bool IsValidFile(string path, string expectedHash)
+        {
+            if (!File.Exists(path)) return false;
+            try
+            {
+                return string.Equals(AppPaths.Hash(File.ReadAllBytes(path)), expectedHash, StringComparison.Ordinal);
+            }
+            catch (IOException) { return false; }
+        }
+
+        private static void WriteVerifiedFile(string directory, string target, byte[] bytes, string expectedHash)
+        {
+            string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                File.WriteAllBytes(temporary, bytes);
+                try
+                {
+                    if (File.Exists(target)) File.Delete(target);
+                    File.Move(temporary, target);
+                }
+                catch (IOException)
+                {
+                    if (!IsValidFile(target, expectedHash)) throw;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (!IsValidFile(target, expectedHash)) throw;
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(temporary)) File.Delete(temporary); }
+                catch (IOException) { }
+            }
         }
     }
 }

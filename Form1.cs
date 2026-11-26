@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -23,7 +24,16 @@ namespace dtaq_player
         private CoreWebView2 _web;
         private bool _pageReady;
         private bool _stopping;
+        private bool _recovering;
+        private ulong _activeNavigationId;
+        private int _droppedPendingCount;
+        private DateTime _lastDropLogUtc;
+        private int _recoveryAttempts;
+        private DateTime _recoveryWindowStartUtc;
         private const int PendingLimit = 1024;
+        private const int MaxRecoveryAttempts = 5;
+        private static readonly TimeSpan RecoveryWindow = TimeSpan.FromMinutes(1);
+        private static readonly TimeSpan DropLogInterval = TimeSpan.FromSeconds(10);
 
         public Form1()
         {
@@ -73,70 +83,10 @@ namespace dtaq_player
 
                 var options = new CoreWebView2EnvironmentOptions
                 {
-                    AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required"
+                    AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required --disable-direct-composition"
                 };
-                CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null,
-                    Path.Combine(AppPaths.DataDirectory, "WebView2"), options);
+                await InitializeWebViewAsync(options);
                 if (_stopping) return;
-                CoreWebView2Controller controller = await environment.CreateCoreWebView2ControllerAsync(_webHost.Handle);
-                if (_stopping) { controller.Close(); return; }
-                _controller = controller;
-                _web = controller.CoreWebView2;
-                // Host the controller directly: WinForms' WebView2 wrapper would
-                // otherwise replace these values when Windows DPI changes.
-                controller.BoundsMode = CoreWebView2BoundsMode.UseRawPixels;
-                controller.ShouldDetectMonitorScaleChanges = false;
-                controller.RasterizationScale = 1.0;
-                controller.ZoomFactor = _settings.WebViewZoom;
-                controller.IsVisible = true;
-                controller.ZoomFactorChanged += (sender, e) =>
-                {
-                    if (!_stopping && Math.Abs(controller.ZoomFactor - _settings.WebViewZoom) > 0.000001)
-                        controller.ZoomFactor = _settings.WebViewZoom;
-                };
-                controller.AcceleratorKeyPressed += (sender, e) =>
-                {
-                    if (e.VirtualKey == 0x73 && NativeMethods.GetKeyState(0x12) < 0
-                        && (e.KeyEventKind == CoreWebView2KeyEventKind.KeyDown || e.KeyEventKind == CoreWebView2KeyEventKind.SystemKeyDown))
-                    {
-                        e.Handled = true;
-                        BeginInvoke(new Action(Close));
-                    }
-                };
-                _web.Settings.IsZoomControlEnabled = false;
-                _web.Settings.IsPinchZoomEnabled = false;
-                _web.Settings.AreHostObjectsAllowed = false;
-                _web.WebMessageReceived += OnWebMessage;
-                _web.NavigationStarting += (sender, e) =>
-                {
-                    if (!IsPlayerOrigin(e.Uri)) { e.Cancel = true; return; }
-                    _pageReady = false;
-                };
-                _web.NewWindowRequested += (sender, e) =>
-                {
-                    e.Handled = true;
-                    if (IsPlayerOrigin(e.Uri)) _web.Navigate(e.Uri);
-                };
-                _web.NavigationCompleted += (sender, e) =>
-                {
-                    _pageReady = e.IsSuccess && IsPlayerOrigin(_web.Source);
-                    if (!_pageReady)
-                    {
-                        PlayerLog.Write("페이지 로딩 실패: " + e.WebErrorStatus);
-                        return;
-                    }
-                    while (_pendingMessages.Count > 0) PostReceived(_pendingMessages.Dequeue());
-                };
-                _web.ProcessFailed += (sender, e) =>
-                    PlayerLog.Write("WebView2 프로세스 오류: " + e.ProcessFailedKind + ", " + e.Reason);
-                string bridge;
-                using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("dtaq_player.WebBridge.js")))
-                    bridge = reader.ReadToEnd();
-                await _web.AddScriptToExecuteOnDocumentCreatedAsync(bridge.Replace("__PLAYER_ORIGIN__", "http://127.0.0.1:" + _settings.WebPort));
-                if (_stopping) return;
-                ResizeWebView();
-                _web.Navigate("http://127.0.0.1:" + _settings.WebPort + "/index.html");
-                controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
                 if (_settings.AlwaysTop)
                 {
                     MaintainTopMost();
@@ -154,6 +104,155 @@ namespace dtaq_player
                     "dtaq_player", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Close();
             }
+        }
+
+        private async Task InitializeWebViewAsync(CoreWebView2EnvironmentOptions options = null)
+        {
+            if (options == null)
+            {
+                options = new CoreWebView2EnvironmentOptions
+                {
+                    AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required --disable-direct-composition"
+                };
+            }
+            CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null,
+                Path.Combine(AppPaths.DataDirectory, "WebView2"), options);
+            if (_stopping) return;
+            CoreWebView2Controller controller = await environment.CreateCoreWebView2ControllerAsync(_webHost.Handle);
+            if (_stopping) { controller.Close(); return; }
+            _controller = controller;
+            _web = controller.CoreWebView2;
+            _pageReady = false;
+            _activeNavigationId = 0;
+            // Host the controller directly: WinForms' WebView2 wrapper would
+            // otherwise replace these values when Windows DPI changes.
+            controller.BoundsMode = CoreWebView2BoundsMode.UseRawPixels;
+            controller.ShouldDetectMonitorScaleChanges = false;
+            controller.RasterizationScale = 1.0;
+            controller.ZoomFactor = _settings.WebViewZoom;
+            controller.IsVisible = true;
+            controller.ZoomFactorChanged += (sender, e) =>
+            {
+                if (!_stopping && _controller == controller
+                    && Math.Abs(controller.ZoomFactor - _settings.WebViewZoom) > 0.000001)
+                    controller.ZoomFactor = _settings.WebViewZoom;
+            };
+            controller.AcceleratorKeyPressed += (sender, e) =>
+            {
+                if (e.VirtualKey == 0x73 && NativeMethods.GetKeyState(0x12) < 0
+                    && (e.KeyEventKind == CoreWebView2KeyEventKind.KeyDown || e.KeyEventKind == CoreWebView2KeyEventKind.SystemKeyDown))
+                {
+                    e.Handled = true;
+                    BeginInvoke(new Action(Close));
+                }
+            };
+            _web.Settings.IsZoomControlEnabled = false;
+            _web.Settings.IsPinchZoomEnabled = false;
+            _web.Settings.AreHostObjectsAllowed = false;
+            _web.Settings.AreDefaultContextMenusEnabled = false;
+            _web.Settings.IsStatusBarEnabled = false;
+            _web.WebMessageReceived += OnWebMessage;
+            _web.NavigationStarting += (sender, e) =>
+            {
+                if (!IsPlayerOrigin(e.Uri)) { e.Cancel = true; return; }
+                _activeNavigationId = e.NavigationId;
+                _pageReady = false;
+            };
+            _web.NewWindowRequested += (sender, e) =>
+            {
+                e.Handled = true;
+                if (IsPlayerOrigin(e.Uri)) _web.Navigate(e.Uri);
+            };
+            _web.NavigationCompleted += (sender, e) =>
+            {
+                if (e.NavigationId != _activeNavigationId) return;
+                if (e.IsSuccess)
+                {
+                    _pageReady = IsPlayerOrigin(_web.Source);
+                    if (_pageReady) FlushPendingMessages();
+                    return;
+                }
+                PlayerLog.Write("페이지 로딩 실패: " + e.WebErrorStatus);
+                if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled && IsPlayerOrigin(_web.Source))
+                {
+                    _pageReady = true;
+                    FlushPendingMessages();
+                }
+                else
+                {
+                    _pageReady = false;
+                }
+            };
+            _web.ProcessFailed += OnProcessFailed;
+            string bridge;
+            using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("dtaq_player.WebBridge.js")))
+                bridge = reader.ReadToEnd();
+            await _web.AddScriptToExecuteOnDocumentCreatedAsync(bridge.Replace("__PLAYER_ORIGIN__", "http://127.0.0.1:" + _settings.WebPort));
+            if (_stopping) return;
+            ResizeWebView();
+            _web.Navigate("http://127.0.0.1:" + _settings.WebPort + "/index.html");
+            controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+        }
+
+        private async void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
+        {
+            if (_stopping) return;
+            PlayerLog.Write("WebView2 프로세스 오류: " + e.ProcessFailedKind + ", " + e.Reason);
+            if (_recovering) return;
+            bool browserExited = e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited;
+            bool renderFailed = e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited
+                || e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive;
+            if (!browserExited && !renderFailed) return;
+
+            DateTime now = DateTime.UtcNow;
+            if (now - _recoveryWindowStartUtc > RecoveryWindow)
+            {
+                _recoveryWindowStartUtc = now;
+                _recoveryAttempts = 0;
+            }
+            if (_recoveryAttempts >= MaxRecoveryAttempts)
+            {
+                PlayerLog.Write("WebView2 자동 복구 한도를 초과하여 복구를 중단했습니다.");
+                return;
+            }
+            _recoveryAttempts++;
+            _recovering = true;
+            _pageReady = false;
+            try
+            {
+                if (browserExited)
+                {
+                    CloseWebViewController();
+                    await Task.Delay(1000);
+                    if (_stopping || IsDisposed) return;
+                    await InitializeWebViewAsync();
+                    PlayerLog.Write("WebView2 브라우저 프로세스 복구 완료");
+                }
+                else if (_web != null)
+                {
+                    await Task.Delay(500);
+                    if (_stopping || IsDisposed || _web == null) return;
+                    _web.Reload();
+                    PlayerLog.Write("WebView2 렌더러 페이지 새로고침 요청");
+                }
+            }
+            catch (Exception error)
+            {
+                if (!_stopping) PlayerLog.Write("WebView2 복구 실패", error);
+            }
+            finally
+            {
+                _recovering = false;
+            }
+        }
+
+        private void CloseWebViewController()
+        {
+            if (_controller == null) return;
+            try { _controller.Close(); }
+            catch (COMException error) { PlayerLog.Write("WebView2 종료 오류", error); }
+            _controller = null;
+            _web = null;
         }
 
         private bool IsPlayerOrigin(string source)
@@ -180,8 +279,7 @@ namespace dtaq_player
             {
                 if (_stopping) return;
                 PlayerLog.Write("UDP 송신 실패", error);
-                if (_web != null && IsPlayerOrigin(_web.Source))
-                    _web.PostWebMessageAsJson(_json.Serialize(new { type = "udp-error", value = error.Message }));
+                TryPostWebMessage(new { type = "udp-error", value = error.Message });
             }
         }
 
@@ -199,7 +297,14 @@ namespace dtaq_player
                         if (_pendingMessages.Count == PendingLimit)
                         {
                             _pendingMessages.Dequeue();
-                            PlayerLog.Write("웹 준비 대기 큐가 가득 차 가장 오래된 UDP 메시지를 제거했습니다.");
+                            _droppedPendingCount++;
+                            DateTime now = DateTime.UtcNow;
+                            if (_droppedPendingCount == 1 || now - _lastDropLogUtc >= DropLogInterval)
+                            {
+                                PlayerLog.Write("웹 준비 대기 큐가 가득 차 가장 오래된 UDP 메시지를 제거했습니다. (누적 제거: "
+                                    + _droppedPendingCount + ")");
+                                _lastDropLogUtc = now;
+                            }
                         }
                         _pendingMessages.Enqueue(message);
                     }
@@ -208,10 +313,34 @@ namespace dtaq_player
             catch (InvalidOperationException) { } // The window can be closing.
         }
 
+        private void FlushPendingMessages()
+        {
+            if (_droppedPendingCount > 0)
+            {
+                PlayerLog.Write("웹 준비 완료 전 대기 큐 초과로 총 " + _droppedPendingCount + "개의 UDP 메시지가 제거되었습니다.");
+                _droppedPendingCount = 0;
+            }
+            while (_pendingMessages.Count > 0 && _pageReady && !_stopping)
+                PostReceived(_pendingMessages.Dequeue());
+        }
+
         private void PostReceived(string message)
         {
-            if (_web != null && !_stopping && IsPlayerOrigin(_web.Source))
-                _web.PostWebMessageAsJson(_json.Serialize(new { type = "udp-receive", value = message }));
+            TryPostWebMessage(new { type = "udp-receive", value = message });
+        }
+
+        private void TryPostWebMessage(object payload)
+        {
+            if (_web == null || _stopping) return;
+            try
+            {
+                if (IsPlayerOrigin(_web.Source))
+                    _web.PostWebMessageAsJson(_json.Serialize(payload));
+            }
+            catch (Exception error)
+            {
+                if (!_stopping) PlayerLog.Write("웹 메시지 전달 오류", error);
+            }
         }
 
         private void ResizeWebView()
@@ -255,7 +384,8 @@ namespace dtaq_player
 
         private void MaintainTopMost()
         {
-            if (!_stopping && _settings.AlwaysTop && WindowState != FormWindowState.Minimized)
+            if (!_stopping && _settings.AlwaysTop && WindowState != FormWindowState.Minimized
+                && NativeMethods.IsWindowEnabled(Handle))
                 NativeMethods.SetWindowPos(Handle, NativeMethods.TopMost, 0, 0, 0, 0,
                     NativeMethods.NoMove | NativeMethods.NoSize | NativeMethods.NoActivate);
         }
@@ -273,14 +403,9 @@ namespace dtaq_player
             if (_topTimer != null) _topTimer.Stop();
             if (_udp != null) { _udp.MessageReceived -= ReceiveUdpMessage; _udp.Dispose(); }
             if (_server != null) _server.Dispose();
-            if (_controller != null)
-            {
-                try { _controller.Close(); }
-                catch (COMException error) { PlayerLog.Write("WebView2 종료 오류", error); }
-                _controller = null;
-                _web = null;
-            }
+            CloseWebViewController();
             _pendingMessages.Clear();
+            _droppedPendingCount = 0;
         }
     }
 }

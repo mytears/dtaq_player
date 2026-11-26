@@ -81,6 +81,10 @@ namespace dtaq_player
                 "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false",
                 "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false\nudPTargetIP=255.255.255.255",
                 "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false\nudPTargetIP=not-an-ip",
+                "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false\nudPTargetIP=192.168.1",
+                "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false\nudPTargetIP=192.168.0.020",
+                "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false\nudPTargetIP=0.1.2.3",
+                "[SERVER]\nwebPort=4444\nudpPort=5555\nudpReceive=false\nudPTargetIP=224.0.0.1",
                 "[SERVER]\nwebPort=4444\nudpPort=5555\nudPTargetIP=127.0.0.1\n[PLAYER]\nwebViewZoom=NaN",
                 "[SERVER]\nwebPort=4444\nwebPort=4445\nudpPort=5555\nudPTargetIP=127.0.0.1" })
             {
@@ -117,7 +121,7 @@ namespace dtaq_player
             File.WriteAllBytes(Path.Combine(root, "movie.mp4"), media);
             File.WriteAllBytes(Path.Combine(root, "empty.mp4"), new byte[0]);
             File.WriteAllText(Path.Combine(root, "한 글.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", Encoding.UTF8);
-            foreach (string extension in new[] { "pdf", "json", "png", "woff2", "unknown" })
+            foreach (string extension in new[] { "pdf", "json", "png", "woff2", "webm", "ogg", "vtt", "unknown" })
                 File.WriteAllBytes(Path.Combine(root, "file." + extension), media);
             int port = FreeTcpPort();
             using (var server = new StaticWebServer(root, port))
@@ -145,13 +149,18 @@ namespace dtaq_player
                 Check(response.Status == 416, "HTTP: range on empty file");
                 response = await Request(port, "GET", "/movie.mp4", "If-None-Match: " + etag);
                 Check(response.Status == 304 && response.Body.Length == 0, "HTTP: ETag cache validation");
+                response = await Request(port, "GET", "/movie.mp4", "Accept: */*\r\nAccept: video/mp4\r\nIf-None-Match: \"other\"\r\nIf-None-Match: " + etag);
+                Check(response.Status == 304 && response.Body.Length == 0, "HTTP: duplicate multi-value headers combined");
+                response = await Request(port, "GET", "/movie.mp4", "Range: bytes=0-1\r\nRange: bytes=2-3");
+                Check(response.Status == 400, "HTTP: duplicate single-value header rejected");
                 response = await Request(port, "GET", "/movie.mp4", "Range: bytes=0-3\r\nIf-Range: \"old\"");
                 Check(response.Status == 200 && response.Body.Length == 256, "HTTP: stale If-Range requests full file");
                 response = await Request(port, "GET", "/" + Uri.EscapeDataString("한 글.svg") + "?v=1");
                 Check(response.Status == 200 && response.Headers["Content-Type"] == "image/svg+xml", "HTTP: Korean / space / query path and SVG type");
                 foreach (var item in new[] { new { Ext = "pdf", Type = "application/pdf" }, new { Ext = "json", Type = "application/json" },
                     new { Ext = "png", Type = "image/png" }, new { Ext = "woff2", Type = "font/woff2" },
-                    new { Ext = "unknown", Type = "application/octet-stream" } })
+                    new { Ext = "webm", Type = "video/webm" }, new { Ext = "ogg", Type = "audio/ogg" },
+                    new { Ext = "vtt", Type = "text/vtt" }, new { Ext = "unknown", Type = "application/octet-stream" } })
                 {
                     response = await Request(port, "GET", "/file." + item.Ext);
                     Check(response.Status == 200 && response.Headers["Content-Type"].StartsWith(item.Type), "HTTP: MIME " + item.Ext);
