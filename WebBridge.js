@@ -1,6 +1,9 @@
 (() => {
     "use strict";
     if (window.top !== window || location.origin !== "__PLAYER_ORIGIN__") return;
+    Object.defineProperty(window, "DTAQ_PLAYER_SETTINGS", {
+        value: Object.freeze(__PLAYER_SETTINGS__)
+    });
     const queue = [];
     let timer = null;
     let flushing = false;

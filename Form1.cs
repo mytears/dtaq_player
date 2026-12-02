@@ -187,7 +187,9 @@ namespace dtaq_player
             string bridge;
             using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("dtaq_player.WebBridge.js")))
                 bridge = reader.ReadToEnd();
-            await _web.AddScriptToExecuteOnDocumentCreatedAsync(bridge.Replace("__PLAYER_ORIGIN__", "http://127.0.0.1:" + _settings.WebPort));
+            await _web.AddScriptToExecuteOnDocumentCreatedAsync(bridge
+                .Replace("__PLAYER_ORIGIN__", "http://127.0.0.1:" + _settings.WebPort)
+                .Replace("__PLAYER_SETTINGS__", _json.Serialize(new { targetUrl = _settings.TargetUrl })));
             if (_stopping) return;
             ResizeWebView();
             _web.Navigate("http://127.0.0.1:" + _settings.WebPort + "/index.html");

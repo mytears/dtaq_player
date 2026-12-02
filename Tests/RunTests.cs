@@ -243,6 +243,8 @@ namespace dtaq_player
                     receiver = Launch(receiverDir);
                     await Until(() => reports.Has("receiver", "ready"), "receiver WebView2 ready");
                     var metrics = reports.Find("receiver", "ready");
+                    Check(Equals(metrics["targetUrl"], "https://example.com/ai?q=a=b&lang=ko"),
+                        "WebView2: EXE-relative PLAYER.targetUrl injected before page scripts");
                     Check(Convert.ToInt32(metrics["width"]) == 1920 && Convert.ToInt32(metrics["height"]) == 1080
                         && Math.Abs(Convert.ToDouble(metrics["dpr"], CultureInfo.InvariantCulture) - 0.5) < 0.001,
                         "WebView2: 960x540 physical borderless window displays 1920x1080 CSS px at zoom 0.5");
@@ -273,7 +275,7 @@ namespace dtaq_player
             }
         }
 
-        private static readonly string[] Payloads = { "안녕하세요|\"따옴표\"\\경로\n줄바꿈 😀", "", "\");window.injected=true;//</script>" };
+        private static readonly string[] Payloads = { "안녕하세요|\"따옴표\"\\경로\n줄바꿈 😀", "", "\");window.injected=true;//</script>", "MSG|AI|https://example.com/ai?q=a=b&lang=ko" };
 
         private static string CreateDeployment(string executable, string id, int webPort, int udpPort, bool receive, int reportPort)
         {
@@ -284,7 +286,7 @@ namespace dtaq_player
             File.WriteAllText(Path.Combine(directory, "config.ini"), "[SERVER]\nwebPort=" + webPort + "\nudpPort=" + udpPort
                 + "\nudpReceive=" + receive.ToString().ToLowerInvariant()
                 + (receive ? "" : "\nudPTargetIP=127.0.0.1")
-                + "\n[PLAYER]\ntop=40\nleft=40\nwidth=960\nheight=540\nwebViewZoom=0.5\nfullscreen=true\nalwaysTop=true\n");
+                + "\n[PLAYER]\ntop=40\nleft=40\nwidth=960\nheight=540\nwebViewZoom=0.5\nfullscreen=true\nalwaysTop=true\ntargetUrl=https://example.com/ai?q=a=b&lang=ko\n");
             string script = @"
 const id = __ID__;
 const endpoint = 'http://127.0.0.1:__REPORT__/';
@@ -296,9 +298,10 @@ setTimeout(() => {
   window.SetRevMsg = message => report('received', {message});
 }, 2000);
 window.addEventListener('load', () => {
-  report('ready', {width:innerWidth,height:innerHeight,dpr:devicePixelRatio});
+  report('ready', {width:innerWidth,height:innerHeight,dpr:devicePixelRatio,targetUrl:window.DTAQ_PLAYER_SETTINGS.targetUrl});
   if (id === 'sender') {
-    for (const [i, message] of __PAYLOADS__.entries()) setTimeout(() => SetUDPMsg('SEND|' + message), 200 + i*100);
+    for (const [i, message] of __PAYLOADS__.entries()) setTimeout(() => SetUDPMsg('SEND|' +
+      (message.startsWith('MSG|AI|') ? 'MSG|AI|' + window.DTAQ_PLAYER_SETTINGS.targetUrl : message)), 200 + i*100);
   }
 });";
             script = script.Replace("__ID__", Json.Serialize(id)).Replace("__REPORT__", reportPort.ToString(CultureInfo.InvariantCulture))

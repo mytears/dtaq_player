@@ -19,6 +19,7 @@ namespace dtaq_player
         public double WebViewZoom { get; private set; }
         public bool Fullscreen { get; private set; }
         public bool AlwaysTop { get; private set; }
+        public string TargetUrl { get; private set; }
 
         public static PlayerSettings Load(string path)
         {
@@ -57,7 +58,8 @@ namespace dtaq_player
                 Width = ReadInt(values, "PLAYER.width", 960, 1, 32767),
                 Height = ReadInt(values, "PLAYER.height", 540, 1, 32767),
                 Fullscreen = ReadBool(values, "PLAYER.fullscreen", true),
-                AlwaysTop = ReadBool(values, "PLAYER.alwaysTop", true)
+                AlwaysTop = ReadBool(values, "PLAYER.alwaysTop", true),
+                TargetUrl = Read(values, "PLAYER.targetUrl", "")
             };
             if (!settings.UdpReceive && settings.UdpTargetIP == null)
                 throw new FormatException("SERVER.udPTargetIP는 udpReceive=false일 때 필수입니다.");
