@@ -16,6 +16,8 @@ namespace dtaq_player
         private readonly PlayerSettings _settings;
         private readonly Panel _webHost;
         private readonly Timer _topTimer;
+        private readonly Timer _receiveTimer;
+        private readonly object _pendingSync = new object();
         private readonly Queue<string> _pendingMessages = new Queue<string>();
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
         private StaticWebServer _server;
@@ -23,7 +25,7 @@ namespace dtaq_player
         private CoreWebView2Controller _controller;
         private CoreWebView2 _web;
         private bool _pageReady;
-        private bool _stopping;
+        private volatile bool _stopping;
         private bool _recovering;
         private ulong _activeNavigationId;
         private int _droppedPendingCount;
@@ -31,6 +33,7 @@ namespace dtaq_player
         private int _recoveryAttempts;
         private DateTime _recoveryWindowStartUtc;
         private const int PendingLimit = 1024;
+        private const int ReceiveBatchSize = 64;
         private const int MaxRecoveryAttempts = 5;
         private static readonly TimeSpan RecoveryWindow = TimeSpan.FromMinutes(1);
         private static readonly TimeSpan DropLogInterval = TimeSpan.FromSeconds(10);
@@ -63,6 +66,10 @@ namespace dtaq_player
             Controls.Add(_webHost);
             _topTimer = new Timer(components) { Interval = 1000 };
             _topTimer.Tick += (sender, args) => MaintainTopMost();
+            // A UI timer yields to input/paint between batches. Repeated
+            // BeginInvoke calls can fill (or continuously drain) the UI queue.
+            _receiveTimer = new Timer(components) { Interval = 16 };
+            _receiveTimer.Tick += (sender, args) => FlushPendingMessages();
         }
 
         protected override async void OnShown(EventArgs args)
@@ -76,6 +83,7 @@ namespace dtaq_player
                 _server.Start();
                 _udp = new UdpTransport(_settings.UdpPort, _settings.UdpTargetIP);
                 _udp.MessageReceived += ReceiveUdpMessage;
+                _receiveTimer.Start();
                 if (_settings.UdpReceive) _udp.StartReceiving();
                 PlayerLog.Write("시작: webPort=" + _settings.WebPort + ", udpPort=" + _settings.UdpPort
                     + ", udpReceive=" + _settings.UdpReceive
@@ -287,43 +295,45 @@ namespace dtaq_player
 
         private void ReceiveUdpMessage(string message)
         {
-            if (_stopping || !IsHandleCreated) return;
-            try
+            lock (_pendingSync)
             {
-                BeginInvoke(new Action(() =>
+                if (_stopping) return;
+                if (_pendingMessages.Count >= PendingLimit)
                 {
-                    if (_stopping) return;
-                    if (_pageReady) PostReceived(message);
-                    else
-                    {
-                        if (_pendingMessages.Count == PendingLimit)
-                        {
-                            _pendingMessages.Dequeue();
-                            _droppedPendingCount++;
-                            DateTime now = DateTime.UtcNow;
-                            if (_droppedPendingCount == 1 || now - _lastDropLogUtc >= DropLogInterval)
-                            {
-                                PlayerLog.Write("웹 준비 대기 큐가 가득 차 가장 오래된 UDP 메시지를 제거했습니다. (누적 제거: "
-                                    + _droppedPendingCount + ")");
-                                _lastDropLogUtc = now;
-                            }
-                        }
-                        _pendingMessages.Enqueue(message);
-                    }
-                }));
+                    _pendingMessages.Dequeue();
+                    _droppedPendingCount++;
+                }
+                _pendingMessages.Enqueue(message);
             }
-            catch (InvalidOperationException) { } // The window can be closing.
         }
 
         private void FlushPendingMessages()
         {
-            if (_droppedPendingCount > 0)
+            if (_stopping) return;
+            int dropped = 0;
+            lock (_pendingSync)
             {
-                PlayerLog.Write("웹 준비 완료 전 대기 큐 초과로 총 " + _droppedPendingCount + "개의 UDP 메시지가 제거되었습니다.");
-                _droppedPendingCount = 0;
+                DateTime now = DateTime.UtcNow;
+                if (_droppedPendingCount > 0 && now - _lastDropLogUtc >= DropLogInterval)
+                {
+                    dropped = _droppedPendingCount;
+                    _droppedPendingCount = 0;
+                    _lastDropLogUtc = now;
+                }
             }
-            while (_pendingMessages.Count > 0 && _pageReady && !_stopping)
-                PostReceived(_pendingMessages.Dequeue());
+            if (dropped > 0)
+                PlayerLog.Write("UDP 수신 대기 큐 초과로 오래된 메시지 " + dropped + "개를 제거했습니다.");
+            for (int i = 0; i < ReceiveBatchSize && _pageReady && !_stopping; i++)
+            {
+                string message;
+                lock (_pendingSync)
+                {
+                    if (_pendingMessages.Count == 0) break;
+                    message = _pendingMessages.Dequeue();
+                }
+                // WebView2 and logging must not hold up the receive thread.
+                PostReceived(message);
+            }
         }
 
         private void PostReceived(string message)
@@ -400,14 +410,18 @@ namespace dtaq_player
 
         private void StopPlayer()
         {
-            if (_stopping) return;
-            _stopping = true;
+            lock (_pendingSync)
+            {
+                if (_stopping) return;
+                _stopping = true;
+                _pendingMessages.Clear();
+                _droppedPendingCount = 0;
+            }
             if (_topTimer != null) _topTimer.Stop();
+            if (_receiveTimer != null) _receiveTimer.Stop();
             if (_udp != null) { _udp.MessageReceived -= ReceiveUdpMessage; _udp.Dispose(); }
             if (_server != null) _server.Dispose();
             CloseWebViewController();
-            _pendingMessages.Clear();
-            _droppedPendingCount = 0;
         }
     }
 }
